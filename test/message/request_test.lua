@@ -362,20 +362,24 @@ function testcase.read_form_multipart()
     assert.is_nil(err)
     assert.contains(form.data.foo[1], {
         name = 'foo',
+        params = {
+            name = 'foo',
+            filename = 'bar.txt',
+        },
         header = {
             ['content-disposition'] = {
                 'form-data; name="foo"; filename="bar.txt"',
             },
-            ['x-example'] = {
-                'example header1',
-                'example header2',
-            },
         },
         filename = 'bar.txt',
     })
+    assert.is_nil(form.data.foo[1].header['x-example'])
     assert.equal(form.data.foo[1].file:read('*a'), 'bar file')
     assert.equal(form.data.foo[2], {
         name = 'foo',
+        params = {
+            name = 'foo',
+        },
         header = {
             ['content-disposition'] = {
                 'form-data; name="foo"',
@@ -385,6 +389,10 @@ function testcase.read_form_multipart()
     })
     assert.contains(form.data.foo[3], {
         name = 'foo',
+        params = {
+            name = 'foo',
+            filename = 'baz.txt',
+        },
         header = {
             ['content-disposition'] = {
                 'form-data; name="foo"; filename="baz.txt"',
@@ -396,6 +404,9 @@ function testcase.read_form_multipart()
     assert.equal(form.data.qux, {
         {
             name = 'qux',
+            params = {
+                name = 'qux',
+            },
             header = {
                 ['content-disposition'] = {
                     'form-data; name="qux"',
@@ -405,6 +416,9 @@ function testcase.read_form_multipart()
         },
         {
             name = 'qux',
+            params = {
+                name = 'qux',
+            },
             header = {
                 ['content-disposition'] = {
                     'form-data; name="qux"',
@@ -507,7 +521,7 @@ function testcase.write_form_urlencoded()
     err = assert.throws(m.write_form, m, w, form, true)
     assert.match(err, 'boundary must be string')
     -- test that throws an error if boundary argument is invalid
-    err = assert.throws(m.write_form, m, w, form, 'foo bar baz')
+    err = assert.throws(m.write_form, m, w, form, 'foo ')
     assert.match(err, 'boundary must be valid-boundary string')
 end
 
@@ -579,6 +593,9 @@ function testcase.write_form_multipart()
     assert.equal(form.data.foo, {
         {
             name = 'foo',
+            params = {
+                name = 'foo',
+            },
             header = {
                 ['content-disposition'] = {
                     'form-data; name="foo"',
@@ -588,6 +605,9 @@ function testcase.write_form_multipart()
         },
         {
             name = 'foo',
+            params = {
+                name = 'foo',
+            },
             header = {
                 ['content-disposition'] = {
                     'form-data; name="foo"',
@@ -597,6 +617,9 @@ function testcase.write_form_multipart()
         },
         {
             name = 'foo',
+            params = {
+                name = 'foo',
+            },
             header = {
                 ['content-disposition'] = {
                     'form-data; name="foo"',
@@ -608,6 +631,10 @@ function testcase.write_form_multipart()
     assert.contains(form.data.hello, {
         {
             name = 'hello',
+            params = {
+                name = 'hello',
+                filename = 'hello.txt',
+            },
             header = {
                 ['content-disposition'] = {
                     'form-data; name="hello"; filename="hello.txt"',
@@ -619,3 +646,123 @@ function testcase.write_form_multipart()
     assert.equal(form.data.hello[1].file:read('*a'), filedata)
 end
 
+
+function testcase.read_form_options()
+    local req = new_message()
+    local opts = {
+        deeply = true,
+        boundary = 'ignored',
+    }
+    req.header:set('Content-Type', 'application/x-www-form-urlencoded')
+    req.content = 'profile.name=alice'
+    local form = assert(req:read_form(opts))
+    assert.equal(form.data.profile.name[1], 'alice')
+    assert.is_nil(form.boundary)
+    assert(rawequal(req:read_form(), form))
+
+    req = new_message()
+    req.header:set('Content-Type', 'multipart/form-data; boundary=actual')
+    req.content = table.concat({
+        '--actual',
+        'Content-Disposition: form-data; name="field"',
+        '',
+        'value',
+        '--actual--',
+    }, '\r\n')
+    local result, err = req:read_form({
+        maxparts = 0,
+    })
+    assert.is_nil(result)
+    assert(error.is(err, errno.E2BIG))
+    assert.is_nil(req.form)
+    form = assert(req:read_form(opts))
+    assert.equal(form.boundary, 'actual')
+    assert.equal(form:get('field'), 'value')
+    assert.equal(opts, {
+        deeply = true,
+        boundary = 'ignored',
+    })
+end
+
+function testcase.read_form_timeout()
+    local req = new_message()
+    req.header:set('Content-Type', 'multipart/form-data; boundary=abc')
+    local cause
+    req.content = {
+        read = function()
+            return nil, cause, true
+        end,
+    }
+    local result, err, timeout = req:read_form({})
+    assert.is_nil(result)
+    assert.is_nil(err)
+    assert.is_true(timeout)
+    assert.is_nil(req.form)
+
+    cause = error.new('reader failed')
+    result, err, timeout = req:read_form()
+    assert.is_nil(result)
+    assert.match(tostring(err), 'reader failed')
+    assert.is_true(timeout)
+    assert.is_nil(req.form)
+end
+
+function testcase.write_form_options()
+    local chunks = {}
+    local writer = {
+        write = function(_, s)
+            chunks[#chunks + 1] = s
+            return #s
+        end,
+    }
+    local req = new_message()
+    local opts = {
+        deeply = true,
+        writer = false,
+    }
+    local form = assert(require('net.http.form').decode('a.b=value', opts))
+    local n = assert(req:write_form(writer, form, opts))
+    local data = table.concat(chunks)
+    assert.equal(n, #data)
+    assert.equal(data:match('\r\n\r\n(.*)$'), 'a.b=value')
+    assert.equal(req.header:get('Content-Length'), '9')
+    assert.equal(opts, {
+        deeply = true,
+        writer = false,
+    })
+
+    req = new_message()
+    chunks = {}
+    form = new_form()
+    local file = assert(io.tmpfile())
+    assert(file:write('skip-content'))
+    assert(file:seek('set', 5))
+    form:add('file', {
+        file = file,
+        filename = 'test.txt',
+    })
+    n = assert(req:write_form(writer, form, {
+        boundary = 'abc',
+    }))
+    file:close()
+    data = table.concat(chunks)
+    local body = assert(data:match('\r\n\r\n(.*)$'))
+    assert.equal(n, #data)
+    assert.equal(req.header:get('Content-Length'), tostring(#body))
+    assert.equal(req.header:get('Content-Type'), 'multipart/form-data; boundary=abc')
+    assert.match(body, '\r\n\r\ncontent\r\n--abc--')
+end
+
+function testcase.write_form_timeout()
+    local form = new_form()
+    form:add('field', 'value')
+    local writer = {
+        write = function()
+            return nil, nil, true
+        end,
+    }
+    local n, err, timeout = new_message():write_form(writer, form)
+    assert.is_nil(n)
+    assert.is_nil(err)
+    assert.is_true(timeout)
+end

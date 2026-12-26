@@ -19,28 +19,33 @@
 -- OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 -- THE SOFTWARE.
 --
+local select = select
+local type = type
 local decode_form = require('form').decode
 local is_valid_boundary = require('form').is_valid_boundary
 
 --- @class net.http.form : form
+--- @field boundary? string
 local Form = {}
 
 Form = require('metamodule').new(Form, 'form')
 
 --- decode
 --- @param chunk string|table|userdata
---- @param boundary? string
---- @param maxsize? integer
---- @param filetmpl? string
---- @param chunksize? integer
+--- @param ... string|integer|table|nil boundary, maxfilesize, filetmpl, chunksize or a single options table
 --- @return net.http.form? form
 --- @return any err
-local function decode(chunk, boundary, maxsize, filetmpl, chunksize)
-    local form, err = decode_form(chunk, boundary, maxsize, filetmpl, chunksize)
-    if err then
-        return nil, err
+--- @return boolean? timeout
+local function decode(chunk, ...)
+    local form, err, timeout = decode_form(chunk, ...)
+    if err or timeout then
+        return nil, err, timeout
     end
 
+    local boundary = ...
+    if select('#', ...) == 1 and type(boundary) == 'table' then
+        boundary = boundary.boundary
+    end
     local newform = Form()
     newform.data = form.data
     newform.boundary = boundary

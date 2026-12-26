@@ -17,7 +17,7 @@ dependencies = {
     "basedir >= 0.5.1",
     "bufio >= 0.9.0",
     "error >= 0.12.0",
-    "form ~> 0.5.0",
+    "form ~> 0.7.0",
     "fstat >= 0.2.3",
     "io-fopen >= 0.1.3",
     "io-pread >= 0.1.0",

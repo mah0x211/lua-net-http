@@ -19,6 +19,8 @@
 -- OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 -- THE SOFTWARE.
 --
+local select = select
+local type = type
 local concat = table.concat
 local lower = string.lower
 local sub = string.sub
@@ -165,11 +167,11 @@ function Request:set_uri(uri, parse_query)
 end
 
 --- read_form
---- @param maxsize? integer
---- @param filetmpl? string
+--- @param ... integer|string|table|nil maxfilesize, filetmpl or a single options table
 --- @return net.http.form? form
 --- @return any err
-function Request:read_form(maxsize, filetmpl)
+--- @return boolean? timeout
+function Request:read_form(...)
     local form = self.form
     if form then
         return form
@@ -179,23 +181,46 @@ function Request:read_form(maxsize, filetmpl)
     end
 
     local mime, err, params = self.header:content_type()
-    if mime then
-        if mime == 'application/x-www-form-urlencoded' then
-            self.form, err = decode_form(self.content)
-        elseif mime == 'multipart/form-data' then
+    local timeout
+    if mime == 'multipart/form-data' or mime == 'application/x-www-form-urlencoded' then
+        local boundary
+        if mime == 'multipart/form-data' then
             if not params or not params.boundary then
                 return nil, new_errno('EINVAL',
                                       'invalid Content-Type header: boundary not defined')
             end
-            self.form, err = decode_form(self.content, params.boundary, maxsize,
-                                         filetmpl)
+            boundary = params.boundary
+        end
+
+        local maxfilesize, filetmpl = ...
+        if select('#', ...) == 1 and type(maxfilesize) == 'table' then
+            -- Only Content-Type determines the decoder and multipart boundary.
+            local opts = maxfilesize
+            form, err, timeout = decode_form(self.content, {
+                boundary = boundary,
+                deeply = opts.deeply,
+                chunksize = opts.chunksize,
+                maxsize = opts.maxsize,
+                filetmpl = opts.filetmpl,
+                maxfilesize = opts.maxfilesize,
+                maxparts = opts.maxparts,
+                writer = opts.writer,
+            })
+        elseif boundary then
+            form, err, timeout = decode_form(self.content, boundary, maxfilesize,
+                                             filetmpl)
+        else
+            form, err, timeout = decode_form(self.content)
         end
     end
 
     if err then
-        return nil, errorf('failed to read_form()', err)
+        return nil, errorf('failed to read_form()', err), timeout
+    elseif timeout then
+        return nil, nil, timeout
     end
-    return self.form
+    self.form = form
+    return form
 end
 
 --- write_firstline
@@ -253,14 +278,15 @@ end
 --- @param w net.http.writer
 --- @param form net.http.form
 --- @param boundary string?
+--- @param deeply boolean?
 --- @param tmpfiles table
 --- @return integer? n
 --- @return any err
 --- @return boolean? timeout
-local function write_form(self, w, form, boundary, tmpfiles)
+local function write_form(self, w, form, boundary, deeply, tmpfiles)
     local chunks = {}
     -- encode form
-    local len, encerr = form:encode(boundary, {
+    local writer = {
         write = function(_, s)
             chunks[#chunks + 1] = s
             return #s
@@ -275,11 +301,18 @@ local function write_form(self, w, form, boundary, tmpfiles)
             if part.is_tmpfile then
                 tmpfiles[#tmpfiles + 1] = file
             end
-            return len - offset
+            return len
         end,
+    }
+    local len, encerr, timedout = form:encode({
+        boundary = boundary,
+        deeply = deeply,
+        writer = writer,
     })
     if encerr then
-        return nil, errorf('failed to write_form()', encerr)
+        return nil, errorf('failed to write_form()', encerr), timedout
+    elseif timedout then
+        return nil, nil, timedout
     end
 
     local nsent = 0
@@ -344,10 +377,17 @@ end
 --- write_form
 --- @param w net.http.writer
 --- @param form net.http.form
---- @param boundary string?
---- @return integer n
+--- @param ... string|table|nil boundary or a single options table with boundary and deeply
+--- @return integer? n
 --- @return any err
-function Request:write_form(w, form, boundary)
+--- @return boolean? timeout
+function Request:write_form(w, form, ...)
+    local boundary = ...
+    local deeply
+    if select('#', ...) == 1 and type(boundary) == 'table' then
+        deeply = boundary.deeply
+        boundary = boundary.boundary
+    end
     if not instanceof(form, 'net.http.form') then
         fatalf(2, 'form must be net.http.form')
     elseif boundary ~= nil and not is_valid_boundary(boundary) then
@@ -355,12 +395,13 @@ function Request:write_form(w, form, boundary)
     end
 
     local tmpfiles = {}
-    local ok, res, err = pcall(write_form, self, w, form, boundary, tmpfiles)
+    local ok, res, err, timeout = pcall(write_form, self, w, form, boundary,
+                                        deeply, tmpfiles)
     for _, file in pairs(tmpfiles) do
         file:close()
     end
     assert(ok, res)
-    return res, err
+    return res, err, timeout
 end
 
 local http_parse_request = require('net.http.parse').request
