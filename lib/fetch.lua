@@ -170,7 +170,10 @@ local function fetch(uri, opts)
     elseif instanceof(opts.content, 'net.http.content') then
         n, err, timeout = req:write_content(c, opts.content)
     elseif instanceof(opts.content, 'net.http.form') then
-        n, err, timeout = req:write_form(c, opts.content, opts.boundary)
+        n, err, timeout = req:write_form(c, opts.content, {
+            boundary = opts.boundary,
+            deeply = opts.deeply,
+        })
     else
         c:close()
         fatalf(2,

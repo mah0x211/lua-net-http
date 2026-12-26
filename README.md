@@ -96,3 +96,41 @@ print('')
 -- reply foo/bar/baz
 ```
 
+
+### Forms
+
+The development version uses `form` 0.7.x. Pass an options table as the only
+optional argument, or keep using the positional calls below.
+
+```lua
+local form = require('net.http.form')
+local f = assert(form.decode('profile.name=alice', { deeply = true }))
+assert(f.data.profile.name[1] == 'alice')
+
+local n, err, timeout = req:write_form(writer, f, { deeply = true })
+```
+
+- `form.decode(chunk, opts)` accepts `chunksize` and `maxsize` for both formats.
+  Omit `boundary` for URL-encoded data. Set `deeply = true` to read dotted keys
+  as nested tables in `f.data`. The lookup and iteration helpers are for flat
+  fields and multipart parts.
+- For multipart input, set `boundary` and optionally `maxfilesize`, `filetmpl`,
+  `maxparts` and `writer`. A file writer implements
+  `writer:writefile(file, bytes)` and returns the number of bytes written.
+  Decoded parts include disposition parameters in `part.params`. Arbitrary
+  extension headers are discarded.
+- `req:read_form(opts)` takes the same options but always uses Content-Type
+  to determine the format and boundary. Only successful reads are cached.
+  Decode and read return `form, err, timeout`. Check both failure results,
+  since a multipart timeout can occur without an error.
+- `req:write_form(writer, f, opts)` accepts `boundary` for multipart or `deeply`
+  for URL-encoded data. The request manages buffering and Content-Length.
+  The first argument is the transport writer. For `fetch`, set `content = f`
+  and pass `boundary` or `deeply` directly in the fetch options.
+  Use an HTTP token such as `example-boundary` when sending multipart data.
+  The sender currently emits the boundary without quotes.
+
+The positional forms are `form.decode(chunk, boundary, maxfilesize, filetmpl, chunksize)`,
+`req:read_form(maxfilesize, filetmpl)` and `req:write_form(writer, f, boundary)`.
+Positional decoding has no total size limit. Options default to 128 KiB
+(`maxsize = math.huge` disables it). Both forms default to 1000 multipart parts.

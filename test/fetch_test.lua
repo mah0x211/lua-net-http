@@ -517,3 +517,41 @@ function testcase.fetch_via_sockfile()
     assert.match(err, 'opts.sockfile must be string')
 end
 
+
+function testcase.fetch_with_form_content()
+    local form = require('net.http.form')
+    local new_connection = require('net.http.connection').new
+    local server = assert(new_inet_server('127.0.0.1', 0))
+    assert(server:listen())
+    local uri = 'http://127.0.0.1:' .. assert(server:getsockname()):port()
+    local p = assert(fork())
+    if p:is_child() then
+        while true do
+            local peer = assert(server:accept())
+            local req = assert(new_connection(peer):read_request())
+            local decoded = assert(req:read_form())
+            local value = decoded:get('profile.name')
+            assert(new_response():write(peer, (decoded.boundary or '') .. '/' .. value))
+            peer:close()
+        end
+    end
+
+    local nested = assert(form.decode('profile.name=alice', {
+        deeply = true,
+    }))
+    local res = assert(fetch(uri, {
+        method = 'POST',
+        content = nested,
+        deeply = true,
+    }))
+    assert.equal(res.content:read(), '/alice')
+
+    local flat = form.new()
+    flat:add('profile.name', 'bob')
+    res = assert(fetch(uri, {
+        method = 'POST',
+        content = flat,
+        boundary = 'test_boundary',
+    }))
+    assert.equal(res.content:read(), 'test_boundary/bob')
+end
